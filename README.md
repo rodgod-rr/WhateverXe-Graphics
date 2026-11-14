@@ -1,3 +1,5 @@
+> **Fork (G15):** the upstream package plus the Dell G15 5530 patch layer in [`g15/`](g15/README.md).
+
 # WhateverXe Graphics
 
 [日本語](README_ja.md)

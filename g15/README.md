@@ -1,0 +1,40 @@
+# G15 layer for WhateverXe Graphics
+
+Patches used on a Dell G15 5530 (Core i5-13450HX, Raptor Lake-HX UHD Graphics `8086:A78B` rev 4, macOS Tahoe 26.7.2 `25G332`),
+applied **on top of the unmodified WhateverXe Graphics 0.4.4 package**. The payloads in this repository are the upstream
+ones; nothing here changes the package. Pair it with the WEX fork
+[rodgod-rr/WhateverXe `g15-deep-idle`](https://github.com/rodgod-rr/WhateverXe/tree/g15-deep-idle).
+
+Requirements: AMFI disabled (`amfi_get_out_of_my_way=1`). The patched bundles are re-signed ad hoc, so AMFIPass alone is
+not enough. Every script checks the original bytes first and stops if they differ (other package or macOS build).
+
+## Use
+
+```bash
+sudo installer -pkg WhateverXe-Graphics-0.4.4.pkg -target /   # upstream release
+sudo bash g15/tools/aplicar.sh                                # all patches below; then restart
+bash g15/tools/aplicar.sh estado                              # what is applied
+```
+
+Reinstalling or updating the Graphics package undoes the patches: run `aplicar.sh` again.
+
+## Patches
+
+| Where | Offset | What | Script |
+|---|---|---|---|
+| VA driver | `0x1336f3`, `0x130e84` | NULL checks in image conversion (VTPixelTransferSession, #23/#96) | `macos-patch-wex-va.sh` |
+| VA driver | `0x228358` | H.264 hardware decode fix: Tahoe passes a structure as SetParam key 6; the decoder stored it as a per-slice array and corrupted slice 1 | `macos-patch-wex-va.sh avcfix` |
+| VA driver | `0x24361f`, `0x24364f`, `0x16017`, `0x16020` | FairPlay (Apple Music protected content): look for the TGL VAME instead of ICL; only key 7 of SetDriverParameter passes | `macos-patch-wex-va.sh avcfix-vame-k7` |
+| VAME | new bundle | `AppleIntelTGLGraphicsVAME.bundle` (AppleIntelMEVA 16.0.32, binary sha256 `677d73e17af59813…`) | `macos-vame-instalar.sh` |
+| VA driver | `0x786fc4` | Removes the yuv2/NV12 video processing output whose MEDIA_OBJECT never finishes (App Store / TV app freeze, WhateverXe #81) | `macos-va-vp81.sh` |
+| MTL driver | `impostor.dylib` | Stencil read through a texture view returns garbage (white blocks in 3D apps): shim that copies the stencil; source `stencilfix.mm` | `macos-wex-stencilfix/` |
+| Compiler adapter | `0xe0a` | Accept compute pipelines with non-default optional state (Unity) | `macos-patch-wex-cstate.sh` |
+
+The Metal command-buffer leak (WhateverXe #47) is fixed by Graphics 0.4.4 itself. Do **not** use the older two-byte
+`0x7ed87` patch: it frees the POSH buffer even while the queue still uses it, which can hang the GPU.
+
+The VAME bundle is an Apple binary and is not included. It comes from sgiammori/NootedGreen (`sle_Internal/sle`); put it
+in `g15/downloads/vame/` before running `aplicar.sh`. Without it the video driver is set to `avcfix` (hardware decode
+without FairPlay).
+
+To rebuild the stencil shim on the Mac: `bash g15/tools/macos-wex-stencilfix/build-mac.sh`.
