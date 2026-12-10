@@ -15,6 +15,11 @@
 //   o compilador do macOS 26 as REJEITA ("illegal string literal in 'asm'"), todas falham (~12 ms cada, ~7 s no total, a cada processo que usa MPS CNN, ex.: OCR do Vision) e o MPS cai nos kernels genericos.
 //   Aqui essas compilacoes falham NA HORA, sem tentar: OCR de ~8 s para ~1,4 s, mesmo resultado. Vale tambem para processos do sistema (Preview, Fotos, mediaanalysisd), menos o WindowServer.
 //   Desligar: echo off > /Library/G15-uhd/skipasm.conf (padrao: ligado). NAO reescrever o __asm para compilar: os kernels compilam mas o OCR devolve 0 linhas.
+// simdlog (10/12, bloco 2 do plano do WEX Graphics): com "on" em /Library/G15-uhd/simdlog.conf, registra cada kernel que o driver
+//   decodifica (decodeKernelBinary 0x4615d, igual no 0.4.4 e no 0.4.6: kernels do MPS pre-compilados e os compilados de MSL):
+//   nome, largura SIMD escolhida pelo compilador (CHAL_DECODED_BINARY_INFO+0x268) e +0x26c/0x270/0x274. Um registro por nome.
+//   Gancho por salto no inicio da funcao (confere os 17 bytes do prologo antes). Nunca no WindowServer/loginwindow.
+//   Ler: log show --last 15m --style compact --predicate 'subsystem == "com.g15.stencilfix"' | grep simdlog
 // Log: log show --last 10m --predicate 'subsystem == "com.g15.stencilfix"' --style compact
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -148,6 +153,54 @@ static void install() {
             long c = ++nCopies; if (c == 1 || c % 500 == 0) os_log(lg, "stencilfix: %ld copias por blit", c); } }; });
 }
 
+
+#include <dlfcn.h>
+#include <sys/mman.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#include <mutex>
+#include <set>
+#include <string>
+static void *simdTramp;
+static std::mutex simdMx; static std::set<std::string> *simdSeen;
+static uint64_t simdHook(void *hdr, void *dev, void *info, void *stats) {
+    uint64_t r = ((uint64_t (*)(void *, void *, void *, void *))simdTramp)(hdr, dev, info, stats);
+    if (!hdr || !info) return r;
+    const uint8_t *h = (const uint8_t *)hdr; uint32_t nl = *(const uint32_t *)(h + 0xC);
+    char nm[100]; size_t k = 0;
+    for (uint32_t i = 0; i < nl && i < 200 && k < sizeof nm - 1; i++) { char c = (char)h[0x28 + i]; if (!c) break; nm[k++] = (c >= 32 && c < 127) ? c : '?'; }
+    nm[k] = 0; const uint8_t *in = (const uint8_t *)info;
+    uint32_t simd = *(const uint32_t *)(in + 0x268), a = *(const uint32_t *)(in + 0x26c), b = *(const uint32_t *)(in + 0x270), c2 = *(const uint32_t *)(in + 0x274);
+    { std::lock_guard<std::mutex> g(simdMx); if (!simdSeen) simdSeen = new std::set<std::string>; if (!simdSeen->insert(nm).second) return r; }
+    os_log(lg, "simdlog: %{public}s SIMD %u | 26c %u 270 %u 274 %u | ret %llu", nm, simd, a, b, c2, (unsigned long long)r);
+    if (getenv("G15_SIMDLOG")) fprintf(stderr, "simdlog: %s SIMD %u | 26c %u 270 %u 274 %u | ret %llu\n", nm, simd, a, b, c2, (unsigned long long)r);
+    return r;
+}
+static std::atomic<bool> simdDone{false};
+static void installSimdLogNow();
+static void simdAddImage(const struct mach_header *, intptr_t) { if (!simdDone) installSimdLogNow(); }
+static void installSimdLog() { installSimdLogNow(); if (!simdDone) _dyld_register_func_for_add_image(simdAddImage); }
+static void installSimdLogNow() {
+    static std::mutex onceMx; std::lock_guard<std::mutex> g(onceMx); if (simdDone) return;
+    static const uint8_t pro[17] = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x53,0x48,0x83,0xec,0x28};
+    uint8_t *f = (uint8_t *)dlsym(RTLD_DEFAULT, "_Z18decodeKernelBinaryPN7iOpenCL23SKernelBinaryHeaderGen9EP16MTLIGAccelDevicePN10CHAL_INTEL24CHAL_DECODED_BINARY_INFOEP26MTLIGCompilerStatisticsRec");
+    if (getenv("G15_SIMDLOG")) fprintf(stderr, "simdlog: procura %p\n", f);
+    if (!f) return;   // driver ainda nao carregado: tenta de novo a cada imagem nova
+    simdDone = true;
+    if (memcmp(f, pro, sizeof pro)) { os_log(lg, "simdlog: prologo diferente, nada feito"); return; }
+    uint8_t *t = (uint8_t *)mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (t == MAP_FAILED) { os_log(lg, "simdlog: mmap falhou"); return; }
+    memcpy(t, pro, sizeof pro); t[17] = 0xFF; t[18] = 0x25; memset(t + 19, 0, 4); uint64_t back = (uint64_t)(f + sizeof pro); memcpy(t + 23, &back, 8);
+    if (mprotect(t, 4096, PROT_READ | PROT_EXEC)) { os_log(lg, "simdlog: mprotect do trampolim falhou"); return; }
+    simdTramp = t;
+    mach_vm_address_t pg = (mach_vm_address_t)f & ~(mach_vm_address_t)0xFFF; mach_vm_size_t len = ((mach_vm_address_t)f + 32 - pg + 0xFFF) & ~(mach_vm_size_t)0xFFF;
+    if (mach_vm_protect(mach_task_self(), pg, len, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) != KERN_SUCCESS) { os_log(lg, "simdlog: vm_protect falhou"); return; }
+    uint8_t j[17]; j[0] = 0xFF; j[1] = 0x25; memset(j + 2, 0, 4); uint64_t to = (uint64_t)&simdHook; memcpy(j + 6, &to, 8); j[14] = j[15] = j[16] = 0x90;
+    memcpy(f, j, sizeof j);
+    mach_vm_protect(mach_task_self(), pg, len, FALSE, VM_PROT_READ | VM_PROT_EXECUTE);
+    os_log(lg, "simdlog: ligado em %p", f); if (getenv("G15_SIMDLOG")) fprintf(stderr, "simdlog: ligado em %p\n", f);
+}
+
 __attribute__((constructor)) static void init() { @autoreleasepool {
     lg = os_log_create("com.g15.stencilfix", "fix");
     // seguranca: nada em processos do sistema (WindowServer etc.): um erro aqui nao pode derrubar a tela
@@ -156,6 +209,8 @@ __attribute__((constructor)) static void init() { @autoreleasepool {
     bool skipAsm = !(sk && [sk isEqualToString:@"off"]);
     bool sysUi = _NSGetExecutablePath(exe, &n) == 0 && (strstr(exe, "WindowServer") || strstr(exe, "loginwindow"));
     n = sizeof exe; if (!sysUi) installLeakFix();
+    { NSString *sl = [[NSString stringWithContentsOfFile:@"/Library/G15-uhd/simdlog.conf" encoding:NSUTF8StringEncoding error:nil] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+      if (!sysUi && ((sl && [sl isEqualToString:@"on"]) || getenv("G15_SIMDLOG"))) installSimdLog(); }
     if (_NSGetExecutablePath(exe, &n) == 0 && (!strncmp(exe, "/System/", 8) || !strncmp(exe, "/usr/", 5))) {
         // processo do sistema: so o skipasm (barato e sem efeito colateral), e nunca no WindowServer
         if (skipAsm && !strstr(exe, "WindowServer") && !strstr(exe, "loginwindow")) installSkipAsm();
