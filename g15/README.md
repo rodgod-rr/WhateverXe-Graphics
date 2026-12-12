@@ -31,6 +31,7 @@ Reinstalling or updating the Graphics package undoes the patches: run `aplicar.s
 | Compiler adapter | `0xe0a` | Accept compute pipelines with non-default optional state (Unity) | `macos-patch-wex-cstate.sh` |
 | MTL driver | `0x3904a` | Compute INTERFACE_DESCRIPTOR: binding-table prefetch count 31 → 0. Entries past the real ones are leftovers from earlier kernels; the hardware prefetches them and faults on freed pages (CAT_ERROR in GPGPU_WALKER, Vision/`mediaanalysisd` bursts). Cause 2 of WhateverXe #239 | `macos-mtl-btprefetch.sh` |
 | MTL driver | `0x378a5`, `0x3795f`, `0x38e26`–`0x38e5b` | Wa_1607854226: compute STATE_BASE_ADDRESS programmed in 3D mode, then PIPE_CONTROL + PIPELINE_SELECT GPGPU (as Mesa does on TGL/ADL/RPL) | `macos-mtl-sba3d.sh` |
+| MTL driver | `0x597fc` | Fused Winograd selector: the fp16 and fp16_anyneuron variants return "not supported", so the plugin keeps the fp32 fused kernel and uses the regular convolutions for fp16 layers (the fp16 fused kernels give wrong results on TGL/ADL; Vision OCR read nothing) | `macos-mtl-wino16-sel.sh` |
 
 The Metal command-buffer leak (WhateverXe #47) is fixed by Graphics 0.4.4 itself. Do **not** use the older two-byte
 `0x7ed87` patch: it frees the POSH buffer even while the queue still uses it, which can hang the GPU.
@@ -48,5 +49,16 @@ On this machine, Vision (8 parallel document requests, 10 min) on Graphics 0.4.6
 runs in a row. With `macos-mtl-btprefetch.sh`: 612 s, 243 requests, 0 CAT, same speed (~20 s per 8 requests). It matches
 the replay A/B by gupaixao (host scheduler, 3/3 → 0/3) and the decoder analysis by 91270 on Tiger Lake (#239).
 
-Graphics 0.4.6 note: its fused fp16 Winograd convolution in the Intel MPS plugin returns wrong results (Vision OCR finds
-0 lines); set `MPSIntelCNNConvolutionWinogradFusedEnable` to 0 in the MTL driver Info.plist (`MPSIntelPluginFeatureList`).
+## Fused Winograd fp16 (12 Dec)
+
+With `MPSIntelCNNConvolutionWinogradFusedEnable=1`, Vision OCR (`VNRecognizeTextRequest`) found 0 lines. Test:
+`g15/test/xe-mpsconv16.mm` (MPS 3x3 convolution on fp16 images against the CPU; `XE_ACC16=1` picks the fp16 fused kernel,
+`XE_RELU=1` the anyneuron one, `XE_MAPA=1` maps the errors per 6x6 tile).
+
+- `fused_winograd_conv_6x3_fp16` (SIMD16) declares 8 KB of SLM, like the fp32 SIMD8 kernel. With 64+ input channels,
+  whole 6x6 tiles come out wrong at random places, 4k–15k values per run, independent of GPU load. Declaring 32 KB
+  (patch-token field at `0x3ed19f`, and `0x3bf76b` for anyneuron) makes it stable; only the half-accumulation error is left.
+- `fused_winograd_conv_6x3_fp16_anyneuron` never applies the neuron (negatives come out of a ReLU): it is the only one
+  with patch token 38 (private memory), which the driver's token decoder ignores.
+- Even at 32 KB the OCR still read nothing. With `macos-mtl-wino16-sel.sh` (fp16 variants out of the fused selector,
+  fp32 fused kept) the OCR reads both lines (confidence 1.00, 3/3), with the fused Winograd **on**.
