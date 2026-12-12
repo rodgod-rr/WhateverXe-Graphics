@@ -29,6 +29,8 @@ Reinstalling or updating the Graphics package undoes the patches: run `aplicar.s
 | VA driver | `0x786fc4` | Removes the yuv2/NV12 video processing output whose MEDIA_OBJECT never finishes (App Store / TV app freeze, WhateverXe #81) | `macos-va-vp81.sh` |
 | MTL driver | `impostor.dylib` | Stencil read through a texture view returns garbage (white blocks in 3D apps): shim that copies the stencil; source `stencilfix.mm` | `macos-wex-stencilfix/` |
 | Compiler adapter | `0xe0a` | Accept compute pipelines with non-default optional state (Unity) | `macos-patch-wex-cstate.sh` |
+| MTL driver | `0x3904a` | Compute INTERFACE_DESCRIPTOR: binding-table prefetch count 31 → 0. Entries past the real ones are leftovers from earlier kernels; the hardware prefetches them and faults on freed pages (CAT_ERROR in GPGPU_WALKER, Vision/`mediaanalysisd` bursts). Cause 2 of WhateverXe #239 | `macos-mtl-btprefetch.sh` |
+| MTL driver | `0x378a5`, `0x3795f`, `0x38e26`–`0x38e5b` | Wa_1607854226: compute STATE_BASE_ADDRESS programmed in 3D mode, then PIPE_CONTROL + PIPELINE_SELECT GPGPU (as Mesa does on TGL/ADL/RPL) | `macos-mtl-sba3d.sh` |
 
 The Metal command-buffer leak (WhateverXe #47) is fixed by Graphics 0.4.4 itself. Do **not** use the older two-byte
 `0x7ed87` patch: it frees the POSH buffer even while the queue still uses it, which can hang the GPU.
@@ -38,3 +40,13 @@ in `g15/downloads/vame/` before running `aplicar.sh`. Without it the video drive
 without FairPlay).
 
 To rebuild the stencil shim on the Mac: `bash g15/tools/macos-wex-stencilfix/build-mac.sh`.
+
+## Binding-table prefetch (12 Dec)
+
+On this machine, Vision (8 parallel document requests, 10 min) on Graphics 0.4.6 with the Intel MPS plugin on
+(`MPSIntelCNNConvolutionWinogradFusedEnable=0`, see below) gave CAT_ERROR bursts of 100–300 within 1.3–3 min in four
+runs in a row. With `macos-mtl-btprefetch.sh`: 612 s, 243 requests, 0 CAT, same speed (~20 s per 8 requests). It matches
+the replay A/B by gupaixao (host scheduler, 3/3 → 0/3) and the decoder analysis by 91270 on Tiger Lake (#239).
+
+Graphics 0.4.6 note: its fused fp16 Winograd convolution in the Intel MPS plugin returns wrong results (Vision OCR finds
+0 lines); set `MPSIntelCNNConvolutionWinogradFusedEnable` to 0 in the MTL driver Info.plist (`MPSIntelPluginFeatureList`).
