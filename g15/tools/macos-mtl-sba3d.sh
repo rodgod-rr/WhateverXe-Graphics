@@ -21,7 +21,9 @@ rd() { od -An -tx1 -j "$2" -N"$3" "$1" | tr -d " \n"; }
 st() { local a b j c; a=$(rd "$BIN" $((0x378a5)) 1); b=$(rd "$BIN" $((0x3795f)) 1); j=$(rd "$BIN" $((0x38e26)) 2)
   c=$(rd "$BIN" $((0x38e28)) $(( ${#NEW}/2 )))
   if [ "$a$b$j" = 02027470 ] && [ "$c" = "$OLD" ]; then echo original
-  elif [ "$a$b$j" = 10109090 ] && [ "$c" = "$NEW" ]; then echo aplicado; else echo desconhecido; fi; }
+  elif [ "$a$b$j" = 10109090 ] && [ "$c" = "$NEW" ]; then echo aplicado
+  elif [ "$a$b$j" = 10109090 ] && [ "$c" = "$(echo "$NEW" | sed 's/48ba0400007aa0101000/48ba0402007aac1c1000/')" ]; then echo "aplicado (+sbainval)"
+  else echo desconhecido; fi; }
 w() { printf "$(echo "$3" | sed 's/../\\x&/g')" | dd of="$1" bs=1 seek=$(($2)) conv=notrunc 2>/dev/null; }
 put() { T="$BIN.novo"; cp -p "$BIN" "$T"; w "$T" 0x378a5 "$1"; w "$T" 0x3795f "$1"; w "$T" 0x38e26 "$2"; w "$T" 0x38e28 "$3"
   codesign -f -s - "$T" >/dev/null 2>&1; mv -f "$T" "$BIN"; codesign -f -s - "$B" >/dev/null 2>&1 || true; }
@@ -29,9 +31,9 @@ put() { T="$BIN.novo"; cp -p "$BIN" "$T"; w "$T" 0x378a5 "$1"; w "$T" 0x3795f "$
 case "${1:-aplicar}" in
  estado) echo "SBA3D: $(st)";;
  aplicar) [ "$(id -u)" = 0 ] || { echo "rode com sudo"; exit 1; }
-   case "$(st)" in aplicado) echo "SBA3D: ja aplicado";; original) put 10 9090 "$NEW"; echo "SBA3D: $(st)";;
+   case "$(st)" in aplicado*) echo "SBA3D: ja aplicado";; original) put 10 9090 "$NEW"; echo "SBA3D: $(st)";;
      *) echo "bytes inesperados: driver diferente, nada feito"; exit 1;; esac;;
  remove) [ "$(id -u)" = 0 ] || { echo "rode com sudo"; exit 1; }
-   [ "$(st)" = aplicado ] || { echo "SBA3D: $(st)"; exit 1; }; put 02 7470 "$OLD"; echo "SBA3D: $(st)";;
+   [ "$(st)" = aplicado ] || { echo "SBA3D: $(st) (remove macos-mtl-sbainval.sh first)"; exit 1; }; put 02 7470 "$OLD"; echo "SBA3D: $(st)";;
  *) sed -n 2,13p "$0"; exit 1;;
 esac

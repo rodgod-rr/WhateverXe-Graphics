@@ -32,6 +32,8 @@ Reinstalling or updating the Graphics package undoes the patches: run `aplicar.s
 | MTL driver | `0x3904a` | Compute INTERFACE_DESCRIPTOR: binding-table prefetch count 31 → 0. Entries past the real ones are leftovers from earlier kernels; the hardware prefetches them and faults on freed pages (CAT_ERROR in GPGPU_WALKER, Vision/`mediaanalysisd` bursts). Cause 2 of WhateverXe #239 | `macos-mtl-btprefetch.sh` |
 | MTL driver | `0x378a5`, `0x3795f`, `0x38e26`–`0x38e5b` | Wa_1607854226: compute STATE_BASE_ADDRESS programmed in 3D mode, then PIPE_CONTROL + PIPELINE_SELECT GPGPU (as Mesa does on TGL/ADL/RPL) | `macos-mtl-sba3d.sh` |
 | MTL driver | `0x597fc` | Fused Winograd selector: the fp16 and fp16_anyneuron variants return "not supported", so the plugin keeps the fp32 fused kernel and uses the regular convolutions for fp16 layers (the fp16 fused kernels give wrong results on TGL/ADL; Vision OCR read nothing) | `macos-mtl-wino16-sel.sh` |
+| MTL driver | `0x38e37`, `0x38e3a`, `0x38e3b` | After the compute STATE_BASE_ADDRESS (on top of `sba3d`): the PIPE_CONTROL also invalidates the state, constant, texture and instruction caches and flushes the HDC pipeline, as Mesa does after every SBA | `macos-mtl-sbainval.sh` |
+| MTL driver | `0x38c8c` | Compute preamble (L3, PIPELINE_SELECT, STATE_BASE_ADDRESS) on every dispatch instead of only when the transport is new or a heap changed: batches without SBA kept base addresses of heaps the kernel driver had already freed (CAT_ERROR in GPGPU_WALKER under heavy compute) | `macos-mtl-sbasempre.sh` |
 
 The Metal command-buffer leak (WhateverXe #47) is fixed by Graphics 0.4.4 itself. Do **not** use the older two-byte
 `0x7ed87` patch: it frees the POSH buffer even while the queue still uses it, which can hang the GPU.
@@ -62,3 +64,24 @@ With `MPSIntelCNNConvolutionWinogradFusedEnable=1`, Vision OCR (`VNRecognizeText
   with patch token 38 (private memory), which the driver's token decoder ignores.
 - Even at 32 KB the OCR still read nothing. With `macos-mtl-wino16-sel.sh` (fp16 variants out of the fused selector,
   fp32 fused kept) the OCR reads both lines (confidence 1.00, 3/3), with the fused Winograd **on**.
+
+## Compute state base addresses under heavy load (13 Dec)
+
+With the fixes above, CAT_ERROR in `GPGPU_WALKER` still came back once several Vision jobs ran at once (XeGuC scheduler 3,
+which keeps the desktop fluid under this load). The faulting addresses were in driver heaps that had been unmapped from
+35 ms to 10 s earlier and never appeared in a submission. Two differences from Mesa in `BuildPreambleCmds`:
+
+- the STATE_BASE_ADDRESS is only emitted for a new transport or when the packet marks a heap change; other dispatches run
+  with the base addresses left in the context, while the kernel driver moves these heaps between submissions;
+- after the SBA, the state, constant, texture and instruction caches are not invalidated.
+
+`macos-mtl-sbasempre.sh` emits the preamble on every dispatch and `macos-mtl-sbainval.sh` adds the invalidation (both need
+`macos-mtl-sba3d.sh`). Results on this machine, XeGuC 0.2.0 scheduler 3:
+
+| Load | Before | After |
+|---|---|---|
+| 5 Vision jobs + 4K video (Safari) + Prime Video (Chrome) | 10 CAT, 37 context resets, 3 recoveries | 0 / 0 / 0 (14 min) |
+| 10 Vision jobs at once | CAT after ~7 min, then panic | 0 CAT (13 min) |
+| 10 Vision jobs, GuC preemption timeout 5 s (XeGuC 0.2.0 beta 2) | 11 context resets without CAT | 0 / 0 / 0 (13 min) |
+
+Cost: one CS stall and a few more commands per compute dispatch. No visible slowdown in these runs.
