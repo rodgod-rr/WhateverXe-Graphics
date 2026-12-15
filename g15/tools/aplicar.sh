@@ -3,7 +3,8 @@
 # shim stencilfix, driver de video no modo avcfix-vame-k7 (+ VAME, se estiver em g15/downloads/vame/), contorno #81, adapter
 # e, no driver Metal, o prefetch da binding table em 0 (#239), o SBA do compute em modo 3D (Wa_1607854226) e as
 # variantes fp16 fora do Winograd fundido (OCR do Vision certo com o fundido fp32 ligado), a invalidacao dos caches de
-# estado depois do SBA e o preambulo (SBA) em todo despacho do compute (CAT sob carga pesada, 13/12).
+# estado depois do SBA e o despacho fora de ordem do MPS desligado (grupos de walkers sem barreira: CAT/hang sob carga,
+# 15/12; substitui o preambulo em todo despacho, que sai se estiver aplicado).
 # Confere os bytes antes de cada patch e para se algo nao bater. Exige AMFI desligado (os bundles ficam com assinatura ad hoc).
 #   sudo bash g15/tools/aplicar.sh          depois: reinicie (ou reabra os apps de video/Metal)
 #   bash g15/tools/aplicar.sh estado        (sem sudo) o que esta aplicado
@@ -15,7 +16,7 @@ hx() { xxd -s "$2" -l "$3" -p "$1" 2>/dev/null; }
 estado() {
   bash "$D/macos-reaplica.sh" estado 2>/dev/null | grep -E 'shim stencilfix|VAME'
   bash "$D/macos-mtl-btprefetch.sh" estado; bash "$D/macos-mtl-sba3d.sh" estado; bash "$D/macos-mtl-wino16-sel.sh" estado
-  bash "$D/macos-mtl-sbainval.sh" estado; bash "$D/macos-mtl-sbasempre.sh" estado
+  bash "$D/macos-mtl-sbainval.sh" estado; bash "$D/macos-mtl-ooo.sh" estado; bash "$D/macos-mtl-sbasempre.sh" estado
   echo "VA 0x786fc4 (#81): $([ "$(hx "$VA" $((0x786fc4)) 1)" = 00 ] && echo aplicado || echo falta) | adapter 0xe0a: $([ "$(hx "$AD" $((0xe0a)) 5)" = e964010000 ] && echo aplicado || echo falta)"; }
 case "${1:-aplicar}" in
  estado) estado;;
@@ -33,7 +34,8 @@ case "${1:-aplicar}" in
   echo "5/8 Metal: SBA do compute em modo 3D (Wa_1607854226)"; bash "$D/macos-mtl-sba3d.sh" aplicar || exit 1
   echo "6/8 Metal: variantes fp16 fora do Winograd fundido"; bash "$D/macos-mtl-wino16-sel.sh" aplicar || exit 1
   echo "7/8 Metal: invalidar caches de estado depois do SBA"; bash "$D/macos-mtl-sbainval.sh" aplicar || exit 1
-  echo "8/8 Metal: preambulo (SBA) em todo despacho do compute"; bash "$D/macos-mtl-sbasempre.sh" aplicar || exit 1
+  echo "8/8 Metal: MPS sem despacho fora de ordem (substitui o sbasempre)"; bash "$D/macos-mtl-ooo.sh" aplicar || exit 1
+  [ "$(bash "$D/macos-mtl-sbasempre.sh" estado)" = "SBASEMPRE: aplicado" ] && { bash "$D/macos-mtl-sbasempre.sh" remove || exit 1; }
   echo; estado; echo "Reinicie.";;
  *) echo "uso: aplicar | estado"; exit 1;;
 esac

@@ -33,7 +33,8 @@ Reinstalling or updating the Graphics package undoes the patches: run `aplicar.s
 | MTL driver | `0x378a5`, `0x3795f`, `0x38e26`–`0x38e5b` | Wa_1607854226: compute STATE_BASE_ADDRESS programmed in 3D mode, then PIPE_CONTROL + PIPELINE_SELECT GPGPU (as Mesa does on TGL/ADL/RPL) | `macos-mtl-sba3d.sh` |
 | MTL driver | `0x597fc` | Fused Winograd selector: the fp16 and fp16_anyneuron variants return "not supported", so the plugin keeps the fp32 fused kernel and uses the regular convolutions for fp16 layers (the fp16 fused kernels give wrong results on TGL/ADL; Vision OCR read nothing) | `macos-mtl-wino16-sel.sh` |
 | MTL driver | `0x38e37`, `0x38e3a`, `0x38e3b` | After the compute STATE_BASE_ADDRESS (on top of `sba3d`): the PIPE_CONTROL also invalidates the state, constant, texture and instruction caches and flushes the HDC pipeline, as Mesa does after every SBA | `macos-mtl-sbainval.sh` |
-| MTL driver | `0x38c8c` | Compute preamble (L3, PIPELINE_SELECT, STATE_BASE_ADDRESS) on every dispatch instead of only when the transport is new or a heap changed: batches without SBA kept base addresses of heaps the kernel driver had already freed (CAT_ERROR in GPGPU_WALKER under heavy compute) | `macos-mtl-sbasempre.sh` |
+| MTL driver | `0x38c8c` | Compute preamble (L3, PIPELINE_SELECT, STATE_BASE_ADDRESS) on every dispatch instead of only when the transport is new or a heap changed: batches without SBA kept base addresses of heaps the kernel driver had already freed (CAT_ERROR in GPGPU_WALKER under heavy compute) | `macos-mtl-sbasempre.sh` (superseded by `macos-mtl-ooo.sh`, 15/12; `aplicar.sh` removes it) |
+| MTL driver | `Info.plist` | `MPSIntelOutOfOrderDispatchEnable` 1 → 0. With it on, the MPS plugin marks dispatches concurrent and `ChalExecuteKernel` clears their barrier: groups of compute walkers run overlapped with no PIPE_CONTROL between them (31% of the Vision dispatches). Off, every MPS dispatch gets the CS stall + flush after the walker, like the serial path. Replaces the preamble-on-every-dispatch at a fraction of the cost | `macos-mtl-ooo.sh` |
 
 The Metal command-buffer leak (WhateverXe #47) is fixed by Graphics 0.4.4 itself. Do **not** use the older two-byte
 `0x7ed87` patch: it frees the POSH buffer even while the queue still uses it, which can hang the GPU.
@@ -85,3 +86,13 @@ which keeps the desktop fluid under this load). The faulting addresses were in d
 | 10 Vision jobs, GuC preemption timeout 5 s (XeGuC 0.2.0 beta 2) | 11 context resets without CAT | 0 / 0 / 0 (13 min) |
 
 Cost: one CS stall and a few more commands per compute dispatch. No visible slowdown in these runs.
+
+Update 15/12: measuring the driver under lldb showed that the heaps were always in the submission's resource list, so the
+preamble on every dispatch was not protecting them. What it did change was the MPS "out of order" dispatch groups:
+with `MPSIntelOutOfOrderDispatchEnable` = 1 the driver clears the barrier of those dispatches, and the preamble put a CS
+stall back between them. Turning the key off (`macos-mtl-ooo.sh`) gives the same serialization without the pipeline
+switch, L3 and SBA on every dispatch:
+
+| Load (XeGuC scheduler 3, 2 priority bands) | sbasempre | ooo, no sbasempre |
+|---|---|---|
+| 5 Vision jobs, ~10.5 min | 0 CAT, 0 resets, 1 engine failure, 173 requests; window animations slightly slow | 0 CAT, 0 resets, 0 engine failures, 200 requests; animations smooth |
