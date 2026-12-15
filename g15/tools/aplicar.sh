@@ -17,7 +17,7 @@ estado() {
   bash "$D/macos-reaplica.sh" estado 2>/dev/null | grep -E 'shim stencilfix|VAME'
   bash "$D/macos-mtl-btprefetch.sh" estado; bash "$D/macos-mtl-sba3d.sh" estado; bash "$D/macos-mtl-wino16-sel.sh" estado
   bash "$D/macos-mtl-sbainval.sh" estado; bash "$D/macos-mtl-ooo.sh" estado; bash "$D/macos-mtl-sbasempre.sh" estado
-  echo "VA 0x786fc4 (#81): $([ "$(hx "$VA" $((0x786fc4)) 1)" = 00 ] && echo aplicado || echo falta) | adapter 0xe0a: $([ "$(hx "$AD" $((0xe0a)) 5)" = e964010000 ] && echo aplicado || echo falta)"; }
+  echo "VA 0x786fc4 (#81): $([ "$(hx "$VA" $((0x786fc4)) 1)" = 00 ] && echo aplicado || echo falta) | adapter (cstate): $({ [ "$(hx "$AD" $((0xe0a)) 5)" = e964010000 ] || [ "$(hx "$AD" $((0x1176)) 5)" = e948000000 ]; } && echo aplicado || echo falta)"; }
 case "${1:-aplicar}" in
  estado) estado;;
  aplicar)
